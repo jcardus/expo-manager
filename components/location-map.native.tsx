@@ -1,9 +1,11 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import MapView, { Marker, type MapType } from 'react-native-maps';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import type { LocationMapProps } from './map-types';
 
 const EXPO_CENTER = {
   latitude: 38.7637,
@@ -39,13 +41,45 @@ const MAP_LAYERS: { label: string; mapType: MapType }[] = [
   { label: 'Hybrid', mapType: 'hybrid' },
 ];
 
-export function LocationMap() {
+export function LocationMap({ positions = [] }: LocationMapProps) {
   const mapRef = useRef<MapView>(null);
+  const hasFitInitialPositions = useRef(false);
   const [mapType, setMapType] = useState<MapType>('standard');
   const [isLayerPickerOpen, setIsLayerPickerOpen] = useState(false);
   const [showsTraffic, setShowsTraffic] = useState(false);
   const [is3D, setIs3D] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
+
+  const fitVehiclePositions = useCallback((animated = true) => {
+    if (positions.length === 0) {
+      return;
+    }
+
+    mapRef.current?.fitToCoordinates(
+      positions.map((position) => ({
+        latitude: position.latitude,
+        longitude: position.longitude,
+      })),
+      {
+        animated,
+        edgePadding: {
+          bottom: 170,
+          left: 60,
+          right: 90,
+          top: 130,
+        },
+      }
+    );
+  }, [positions]);
+
+  useEffect(() => {
+    if (positions.length === 0 || hasFitInitialPositions.current) {
+      return;
+    }
+
+    hasFitInitialPositions.current = true;
+    fitVehiclePositions();
+  }, [fitVehiclePositions, positions.length]);
 
   const toggle3D = () => {
     const nextIs3D = !is3D;
@@ -119,6 +153,31 @@ export function LocationMap() {
             title={location.title}
           />
         ))}
+        {positions.map((position) => (
+          <Marker
+            key={position.deviceId}
+            anchor={{ x: 0.5, y: 0.5 }}
+            coordinate={{
+              latitude: position.latitude,
+              longitude: position.longitude,
+            }}
+            description={
+              typeof position.speed === 'number'
+                ? `${Math.round(position.speed)} km/h`
+                : 'Live websocket position'
+            }
+            title={`Vehicle ${position.deviceId}`}>
+            <View
+              style={[
+                styles.vehicleMarker,
+                {
+                  transform: [{ rotate: `${position.course ?? 0}deg` }],
+                },
+              ]}>
+              <MaterialIcons color="#FFFFFF" name="navigation" size={20} />
+            </View>
+          </Marker>
+        ))}
       </MapView>
 
       <View style={styles.controls}>
@@ -130,6 +189,12 @@ export function LocationMap() {
           />
           <View style={styles.divider} />
           <MapButton icon="near-me" isLoading={isLocating} onPress={showCurrentPosition} />
+          <View style={styles.divider} />
+          <MapButton
+            icon="center-focus-strong"
+            isDisabled={positions.length === 0}
+            onPress={() => fitVehiclePositions()}
+          />
         </BlurView>
 
         <BlurView intensity={72} tint="light" style={styles.singleControl}>
@@ -189,26 +254,29 @@ export function LocationMap() {
 function MapButton({
   icon,
   isActive = false,
+  isDisabled = false,
   isLoading = false,
   onPress,
 }: {
   icon: keyof typeof MaterialIcons.glyphMap;
   isActive?: boolean;
+  isDisabled?: boolean;
   isLoading?: boolean;
   onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
-      disabled={isLoading}
+      disabled={isLoading || isDisabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.controlButton,
         isActive && styles.controlButtonActive,
+        isDisabled && styles.controlButtonDisabled,
         pressed && styles.controlButtonPressed,
       ]}>
       <MaterialIcons
-        color={isActive ? '#FFFFFF' : '#11181C'}
+        color={isActive ? '#FFFFFF' : isDisabled ? '#9BA1A6' : '#11181C'}
         name={isLoading ? 'gps-fixed' : icon}
         size={24}
       />
@@ -269,6 +337,9 @@ const styles = StyleSheet.create({
   controlButtonActive: {
     backgroundColor: '#007AFF',
   },
+  controlButtonDisabled: {
+    opacity: 0.46,
+  },
   controlButtonPressed: {
     opacity: 0.72,
   },
@@ -311,5 +382,19 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(60, 60, 67, 0.16)',
     height: StyleSheet.hairlineWidth,
     marginLeft: 14,
+  },
+  vehicleMarker: {
+    alignItems: 'center',
+    backgroundColor: '#20AFFF',
+    borderColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 2,
+    height: 36,
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    width: 36,
   },
 });

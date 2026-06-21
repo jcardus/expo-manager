@@ -17,6 +17,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LocationMap } from '@/components/location-map';
+import type { VehiclePosition } from '@/components/map-types';
 
 type AppTab = 'vehicles' | 'settings';
 
@@ -49,6 +50,10 @@ function normalizeServerUrl(value: string) {
   return `https://${trimmedValue}`;
 }
 
+function toSocketUrl(serverUrl: string) {
+  return `${serverUrl.replace(/^http/i, 'ws')}/api/socket`;
+}
+
 export default function Index() {
   const insets = useSafeAreaInsets();
   const [activeTab, setActiveTab] = useState<AppTab>('vehicles');
@@ -57,6 +62,8 @@ export default function Index() {
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [positions, setPositions] = useState<VehiclePosition[]>([]);
+  const socketRef = useRef<WebSocket | null>(null);
   const configuredServerUrl = normalizeServerUrl(process.env.EXPO_PUBLIC_TRACCAR_SERVER_URL ?? '');
   const sheetProgress = useRef(new Animated.Value(0)).current;
   const sheetProgressValue = useRef(0);
@@ -71,6 +78,63 @@ export default function Index() {
       sheetProgress.removeListener(listenerId);
     };
   }, [sheetProgress]);
+
+  useEffect(() => {
+    if (authStep !== 'authenticated' || !configuredServerUrl) {
+      return;
+    }
+
+    const socket = new WebSocket(toSocketUrl(configuredServerUrl));
+    socketRef.current = socket;
+
+    socket.onmessage = (event) => {
+      try {
+        const message = JSON.parse(event.data);
+        const nextPositions = Array.isArray(message.positions) ? message.positions : [];
+
+        if (nextPositions.length === 0) {
+          return;
+        }
+
+        setPositions((currentPositions) => {
+          const positionsByDevice = new Map(
+            currentPositions.map((position) => [position.deviceId, position])
+          );
+
+          nextPositions.forEach((position: VehiclePosition) => {
+            if (
+              typeof position.deviceId === 'number' &&
+              typeof position.latitude === 'number' &&
+              typeof position.longitude === 'number'
+            ) {
+              positionsByDevice.set(position.deviceId, position);
+            }
+          });
+
+          return Array.from(positionsByDevice.values()).sort((first, second) => {
+            const firstTime = first.fixTime ? Date.parse(first.fixTime) : 0;
+            const secondTime = second.fixTime ? Date.parse(second.fixTime) : 0;
+
+            return secondTime - firstTime;
+          });
+        });
+      } catch {
+        // Ignore websocket keepalive or malformed messages.
+      }
+    };
+
+    socket.onerror = () => {
+      setAuthError('Connected, but the Traccar websocket failed.');
+    };
+
+    return () => {
+      socket.close();
+
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
+    };
+  }, [authStep, configuredServerUrl]);
 
   const animateSheet = (toValue: number) => {
     Animated.spring(sheetProgress, {
@@ -171,7 +235,7 @@ export default function Index() {
   return (
     <View style={styles.screen}>
       <StatusBar backgroundColor="transparent" style="light" translucent />
-      <LocationMap />
+      <LocationMap positions={positions} />
       {authStep !== 'authenticated' && (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}

@@ -3,6 +3,8 @@ import { BlurView } from 'expo-blur';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import type { LocationMapProps } from './map-types';
+
 const MAP_LAYERS = [
   { label: 'Standard', layer: 'mapnik' },
   { label: 'Cycle', layer: 'cyclemap' },
@@ -10,16 +12,22 @@ const MAP_LAYERS = [
   { label: 'Humanitarian', layer: 'hot' },
 ] as const;
 
-export function LocationMap() {
+export function LocationMap({ positions = [] }: LocationMapProps) {
   const [layerIndex, setLayerIndex] = useState(0);
   const [isLayerPickerOpen, setIsLayerPickerOpen] = useState(false);
   const [showsTraffic, setShowsTraffic] = useState(false);
   const [is3D, setIs3D] = useState(false);
 
   const mapUrl = useMemo(
-    () =>
-      `https://www.openstreetmap.org/export/embed.html?bbox=-9.117%2C38.748%2C-9.075%2C38.778&layer=${MAP_LAYERS[layerIndex].layer}&marker=38.7637%2C-9.0956`,
-    [layerIndex]
+    () => {
+      const fallbackPosition = positions[0];
+      const latitude = fallbackPosition?.latitude ?? 38.7637;
+      const longitude = fallbackPosition?.longitude ?? -9.0956;
+      const delta = fallbackPosition ? 0.018 : 0.042;
+
+      return `https://www.openstreetmap.org/export/embed.html?bbox=${longitude - delta}%2C${latitude - delta}%2C${longitude + delta}%2C${latitude + delta}&layer=${MAP_LAYERS[layerIndex].layer}&marker=${latitude}%2C${longitude}`;
+    },
+    [positions, layerIndex]
   );
 
   const showCurrentPosition = () => {

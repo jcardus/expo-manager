@@ -1,8 +1,10 @@
 import { ComponentType } from 'react';
 import { Platform } from 'react-native';
 
+import type { LocationMapProps } from './map-types';
+
 type LocationMapModule = {
-  LocationMap: ComponentType;
+  LocationMap: ComponentType<LocationMapProps>;
 };
 
 const mapModule: LocationMapModule =
