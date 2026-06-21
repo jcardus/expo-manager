@@ -1,0 +1,315 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { BlurView } from 'expo-blur';
+import * as Location from 'expo-location';
+import { useRef, useState } from 'react';
+import MapView, { Marker, type MapType } from 'react-native-maps';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+const EXPO_CENTER = {
+  latitude: 38.7637,
+  longitude: -9.0956,
+  latitudeDelta: 0.035,
+  longitudeDelta: 0.035,
+};
+
+const LOCATIONS = [
+  {
+    id: 'main-hall',
+    title: 'Main Hall',
+    description: 'Check-in and keynote stage',
+    coordinate: { latitude: 38.7637, longitude: -9.0956 },
+  },
+  {
+    id: 'networking',
+    title: 'Networking Lounge',
+    description: 'Meetups and partner tables',
+    coordinate: { latitude: 38.7682, longitude: -9.1012 },
+  },
+  {
+    id: 'workshops',
+    title: 'Workshop Rooms',
+    description: 'Hands-on sessions',
+    coordinate: { latitude: 38.7594, longitude: -9.0896 },
+  },
+];
+
+const MAP_LAYERS: { label: string; mapType: MapType }[] = [
+  { label: 'Standard', mapType: 'standard' },
+  { label: 'Satellite', mapType: 'satellite' },
+  { label: 'Hybrid', mapType: 'hybrid' },
+];
+
+export function LocationMap() {
+  const mapRef = useRef<MapView>(null);
+  const [mapType, setMapType] = useState<MapType>('standard');
+  const [isLayerPickerOpen, setIsLayerPickerOpen] = useState(false);
+  const [showsTraffic, setShowsTraffic] = useState(false);
+  const [is3D, setIs3D] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+
+  const toggle3D = () => {
+    const nextIs3D = !is3D;
+
+    setIs3D(nextIs3D);
+    mapRef.current?.animateCamera(
+      {
+        center: {
+          latitude: EXPO_CENTER.latitude,
+          longitude: EXPO_CENTER.longitude,
+        },
+        pitch: nextIs3D ? 60 : 0,
+        heading: nextIs3D ? 28 : 0,
+        zoom: nextIs3D ? 15 : 13,
+      },
+      { duration: 500 }
+    );
+  };
+
+  const showCurrentPosition = async () => {
+    setIsLocating(true);
+
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+
+      if (status !== Location.PermissionStatus.GRANTED) {
+        return;
+      }
+
+      const position = await Location.getCurrentPositionAsync({});
+
+      mapRef.current?.animateToRegion(
+        {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          latitudeDelta: 0.01,
+          longitudeDelta: 0.01,
+        },
+        500
+      );
+    } finally {
+      setIsLocating(false);
+    }
+  };
+
+  return (
+    <View style={styles.container}>
+      <MapView
+        initialCamera={{
+          center: {
+            latitude: EXPO_CENTER.latitude,
+            longitude: EXPO_CENTER.longitude,
+          },
+          heading: 0,
+          pitch: 0,
+          zoom: 13,
+        }}
+        mapType={mapType}
+        pitchEnabled
+        ref={mapRef}
+        showsBuildings
+        showsCompass={false}
+        showsTraffic={showsTraffic}
+        showsUserLocation
+        style={styles.map}>
+        {LOCATIONS.map((location) => (
+          <Marker
+            key={location.id}
+            coordinate={location.coordinate}
+            description={location.description}
+            title={location.title}
+          />
+        ))}
+      </MapView>
+
+      <View style={styles.controls}>
+        <BlurView intensity={72} tint="light" style={styles.controlGroup}>
+          <MapButton
+            icon="layers"
+            isActive={isLayerPickerOpen || mapType !== 'standard'}
+            onPress={() => setIsLayerPickerOpen((value) => !value)}
+          />
+          <View style={styles.divider} />
+          <MapButton icon="near-me" isLoading={isLocating} onPress={showCurrentPosition} />
+        </BlurView>
+
+        <BlurView intensity={72} tint="light" style={styles.singleControl}>
+          <MapButton icon="view-in-ar" isActive={is3D} onPress={toggle3D} />
+        </BlurView>
+      </View>
+
+      {isLayerPickerOpen && (
+        <BlurView intensity={78} tint="light" style={styles.layerPicker}>
+          {MAP_LAYERS.map((layer, index) => (
+            <View key={layer.mapType}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setMapType(layer.mapType);
+                  setIsLayerPickerOpen(false);
+                }}
+                style={({ pressed }) => [
+                  styles.layerOption,
+                  layer.mapType === mapType && styles.layerOptionActive,
+                  pressed && styles.controlButtonPressed,
+                ]}>
+                <Text
+                  style={[
+                    styles.layerOptionText,
+                    layer.mapType === mapType && styles.layerOptionTextActive,
+                  ]}>
+                  {layer.label}
+                </Text>
+                {layer.mapType === mapType && (
+                  <MaterialIcons color="#007AFF" name="check" size={20} />
+                )}
+              </Pressable>
+              {index < MAP_LAYERS.length - 1 && <View style={styles.layerDivider} />}
+            </View>
+          ))}
+          <View style={styles.layerDivider} />
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setShowsTraffic((value) => !value)}
+            style={({ pressed }) => [
+              styles.layerOption,
+              showsTraffic && styles.layerOptionActive,
+              pressed && styles.controlButtonPressed,
+            ]}>
+            <Text style={[styles.layerOptionText, showsTraffic && styles.layerOptionTextActive]}>
+              Traffic
+            </Text>
+            {showsTraffic && <MaterialIcons color="#007AFF" name="check" size={20} />}
+          </Pressable>
+        </BlurView>
+      )}
+    </View>
+  );
+}
+
+function MapButton({
+  icon,
+  isActive = false,
+  isLoading = false,
+  onPress,
+}: {
+  icon: keyof typeof MaterialIcons.glyphMap;
+  isActive?: boolean;
+  isLoading?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={isLoading}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.controlButton,
+        isActive && styles.controlButtonActive,
+        pressed && styles.controlButtonPressed,
+      ]}>
+      <MaterialIcons
+        color={isActive ? '#FFFFFF' : '#11181C'}
+        name={isLoading ? 'gps-fixed' : icon}
+        size={24}
+      />
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    overflow: 'hidden',
+    width: '100%',
+  },
+  map: {
+    flex: 1,
+  },
+  controls: {
+    gap: 12,
+    position: 'absolute',
+    right: 14,
+    top: 64,
+  },
+  controlGroup: {
+    backgroundColor: 'rgba(248, 248, 248, 0.72)',
+    borderColor: 'rgba(60, 60, 67, 0.2)',
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+  },
+  singleControl: {
+    backgroundColor: 'rgba(248, 248, 248, 0.72)',
+    borderColor: 'rgba(60, 60, 67, 0.2)',
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+  },
+  divider: {
+    backgroundColor: 'rgba(60, 60, 67, 0.2)',
+    height: StyleSheet.hairlineWidth,
+    marginHorizontal: 8,
+  },
+  controlButton: {
+    alignItems: 'center',
+    backgroundColor: 'transparent',
+    borderRadius: 0,
+    height: 44,
+    justifyContent: 'center',
+    width: 44,
+  },
+  controlButtonActive: {
+    backgroundColor: '#007AFF',
+  },
+  controlButtonPressed: {
+    opacity: 0.72,
+  },
+  layerPicker: {
+    backgroundColor: 'rgba(248, 248, 248, 0.78)',
+    borderColor: 'rgba(60, 60, 67, 0.2)',
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    minWidth: 178,
+    overflow: 'hidden',
+    position: 'absolute',
+    right: 70,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.18,
+    shadowRadius: 18,
+    top: 64,
+  },
+  layerOption: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 12,
+    justifyContent: 'space-between',
+    minHeight: 44,
+    paddingHorizontal: 14,
+  },
+  layerOptionActive: {
+    backgroundColor: 'rgba(0, 122, 255, 0.1)',
+  },
+  layerOptionText: {
+    color: '#11181C',
+    fontSize: 16,
+    fontWeight: '500',
+  },
+  layerOptionTextActive: {
+    color: '#007AFF',
+    fontWeight: '700',
+  },
+  layerDivider: {
+    backgroundColor: 'rgba(60, 60, 67, 0.16)',
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 14,
+  },
+});
