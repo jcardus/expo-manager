@@ -9,6 +9,7 @@ import {
   PanResponder,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -17,7 +18,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LocationMap } from '@/components/location-map';
-import type { VehiclePosition } from '@/components/map-types';
+import type { VehicleDevice, VehiclePosition } from '@/components/map-types';
 
 type AppTab = 'vehicles' | 'settings';
 
@@ -54,6 +55,33 @@ function toSocketUrl(serverUrl: string) {
   return `${serverUrl.replace(/^http/i, 'ws')}/api/socket`;
 }
 
+const STATUS_COLORS = {
+  moving: '#22c55e',
+  idle: '#eab308',
+  parked: '#f97316',
+  offline: '#ef4444',
+} as const;
+
+function getVehicleStatus(device: VehicleDevice, position?: VehiclePosition) {
+  const isOnline = device.status === 'online';
+  const isMoving = isOnline && typeof position?.speed === 'number' && position.speed > 0;
+  const ignition = position?.attributes?.ignition;
+
+  if (isMoving) {
+    return 'moving';
+  }
+
+  if (isOnline && ignition) {
+    return 'idle';
+  }
+
+  if (isOnline) {
+    return 'parked';
+  }
+
+  return 'offline';
+}
+
 export default function Index() {
   const insets = useSafeAreaInsets();
   const [activeTab, setActiveTab] = useState<AppTab>('vehicles');
@@ -62,9 +90,14 @@ export default function Index() {
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [devices, setDevices] = useState<VehicleDevice[]>([]);
   const [positions, setPositions] = useState<VehiclePosition[]>([]);
   const socketRef = useRef<WebSocket | null>(null);
   const configuredServerUrl = normalizeServerUrl(process.env.EXPO_PUBLIC_TRACCAR_SERVER_URL ?? '');
+  const positionsByDevice = new Map(positions.map((position) => [position.deviceId, position]));
+  const sortedDevices = [...devices].sort((first, second) =>
+    (first.name ?? `Vehicle ${first.id}`).localeCompare(second.name ?? `Vehicle ${second.id}`)
+  );
   const sheetProgress = useRef(new Animated.Value(0)).current;
   const sheetProgressValue = useRef(0);
   const gestureStartValue = useRef(0);
@@ -90,7 +123,22 @@ export default function Index() {
     socket.onmessage = (event) => {
       try {
         const message = JSON.parse(event.data);
+        const nextDevices = Array.isArray(message.devices) ? message.devices : [];
         const nextPositions = Array.isArray(message.positions) ? message.positions : [];
+
+        if (nextDevices.length > 0) {
+          setDevices((currentDevices) => {
+            const devicesById = new Map(currentDevices.map((device) => [device.id, device]));
+
+            nextDevices.forEach((device: VehicleDevice) => {
+              if (typeof device.id === 'number') {
+                devicesById.set(device.id, { ...devicesById.get(device.id), ...device });
+              }
+            });
+
+            return Array.from(devicesById.values());
+          });
+        }
 
         if (nextPositions.length === 0) {
           return;
@@ -223,6 +271,20 @@ export default function Index() {
       }
 
       await response.json();
+
+      const [devicesResponse, positionsResponse] = await Promise.all([
+        fetch(`${configuredServerUrl}/api/devices`, { credentials: 'include' }),
+        fetch(`${configuredServerUrl}/api/positions`, { credentials: 'include' }),
+      ]);
+
+      if (devicesResponse.ok) {
+        setDevices(await devicesResponse.json());
+      }
+
+      if (positionsResponse.ok) {
+        setPositions(await positionsResponse.json());
+      }
+
       setAuthStep('authenticated');
       setPassword('');
     } catch (error) {
@@ -235,16 +297,13 @@ export default function Index() {
   return (
     <View style={styles.screen}>
       <StatusBar backgroundColor="transparent" style="light" translucent />
-      <LocationMap positions={positions} />
+      <LocationMap devices={devices} positions={positions} />
       {authStep !== 'authenticated' && (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.authOverlay}>
           <BlurView intensity={58} tint="dark" style={styles.authCard}>
             <Text style={styles.authTitle}>Log In</Text>
-            <Text style={styles.authSubtitle}>
-              {configuredServerUrl || 'Set EXPO_PUBLIC_TRACCAR_SERVER_URL to continue.'}
-            </Text>
             <TextInput
               autoCapitalize="none"
               autoComplete="email"
@@ -302,6 +361,58 @@ export default function Index() {
         <BlurView intensity={46} tint="dark" style={StyleSheet.absoluteFill} />
         <View style={styles.dragZone} />
         <View style={styles.grabber} />
+        {activeTab === 'vehicles' && (
+          <View style={styles.sheetContent}>
+            <Text style={styles.sheetSectionTitle}>Vehicles</Text>
+            <ScrollView
+              contentContainerStyle={styles.deviceListContent}
+              showsVerticalScrollIndicator={false}>
+              {sortedDevices.length > 0 ? (
+                sortedDevices.map((device) => {
+                  const position = positionsByDevice.get(device.id);
+                  const status = getVehicleStatus(device, position);
+                  const speedKmh =
+                    typeof position?.speed === 'number'
+                      ? `${Math.round(position.speed * 1.852)} km/h`
+                      : 'No position';
+
+                  return (
+                    <View key={device.id} style={styles.deviceRow}>
+                      <View
+                        style={[
+                          styles.deviceStatusDot,
+                          { backgroundColor: STATUS_COLORS[status] },
+                        ]}
+                      />
+                      <View style={styles.deviceTextWrap}>
+                        <Text numberOfLines={1} style={styles.deviceName}>
+                          {device.name ?? `Vehicle ${device.id}`}
+                        </Text>
+                        <Text style={styles.deviceMeta}>
+                          {status} · {speedKmh}
+                        </Text>
+                      </View>
+                      <MaterialIcons color="#D8DCEA" name="chevron-right" size={22} />
+                    </View>
+                  );
+                })
+              ) : (
+                <Text style={styles.emptyText}>No vehicles loaded yet.</Text>
+              )}
+            </ScrollView>
+          </View>
+        )}
+        {activeTab === 'settings' && (
+          <View style={styles.sheetContent}>
+            <Text style={styles.sheetSectionTitle}>Settings</Text>
+            <View style={styles.settingRow}>
+              <Text style={styles.settingLabel}>Traccar server</Text>
+              <Text numberOfLines={1} style={styles.settingValue}>
+                {configuredServerUrl || 'Not configured'}
+              </Text>
+            </View>
+          </View>
+        )}
         <View style={styles.tabRow}>
           {TABS.map((tab) => (
             <Pressable
@@ -425,6 +536,85 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
     zIndex: 1,
+  },
+  sheetContent: {
+    bottom: 75,
+    left: 0,
+    paddingHorizontal: 22,
+    paddingTop: 34,
+    position: 'absolute',
+    right: 0,
+    top: 0,
+  },
+  sheetSectionTitle: {
+    color: '#FFFFFF',
+    fontSize: 24,
+    fontWeight: '700',
+    lineHeight: 30,
+    marginBottom: 16,
+  },
+  deviceListContent: {
+    gap: 8,
+    paddingBottom: 8,
+  },
+  deviceRow: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(216, 220, 234, 0.1)',
+    borderColor: 'rgba(216, 220, 234, 0.14)',
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: 11,
+    minHeight: 58,
+    paddingHorizontal: 13,
+  },
+  deviceStatusDot: {
+    borderColor: 'rgba(255, 255, 255, 0.7)',
+    borderRadius: 7,
+    borderWidth: 1,
+    height: 14,
+    width: 14,
+  },
+  deviceTextWrap: {
+    flex: 1,
+    gap: 2,
+    minWidth: 0,
+  },
+  deviceName: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+    lineHeight: 19,
+  },
+  deviceMeta: {
+    color: '#C8D0E6',
+    fontSize: 12,
+    lineHeight: 16,
+    textTransform: 'capitalize',
+  },
+  emptyText: {
+    color: '#C8D0E6',
+    fontSize: 14,
+    lineHeight: 19,
+  },
+  settingRow: {
+    backgroundColor: 'rgba(216, 220, 234, 0.1)',
+    borderColor: 'rgba(216, 220, 234, 0.14)',
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 4,
+    padding: 14,
+  },
+  settingLabel: {
+    color: '#C8D0E6',
+    fontSize: 13,
+    lineHeight: 17,
+  },
+  settingValue: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 19,
   },
   tabRow: {
     bottom: 10,

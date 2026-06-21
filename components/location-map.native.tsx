@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import MapView, { Marker, type MapType } from 'react-native-maps';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { LocationMapProps } from './map-types';
+import type { LocationMapProps, VehicleDevice, VehiclePosition } from './map-types';
 
 const EXPO_CENTER = {
   latitude: 38.7637,
@@ -41,7 +41,35 @@ const MAP_LAYERS: { label: string; mapType: MapType }[] = [
   { label: 'Hybrid', mapType: 'hybrid' },
 ];
 
-export function LocationMap({ positions = [] }: LocationMapProps) {
+const STATUS_COLORS = {
+  online: '#16a34a',
+  moving: '#22c55e',
+  idle: '#eab308',
+  parked: '#f97316',
+  offline: '#ef4444',
+} as const;
+
+function getVehicleStatus(device: VehicleDevice | undefined, position: VehiclePosition) {
+  const isOnline = device?.status === 'online';
+  const isMoving = isOnline && typeof position.speed === 'number' && position.speed > 0;
+  const ignition = position.attributes?.ignition;
+
+  if (isMoving) {
+    return 'moving';
+  }
+
+  if (isOnline && ignition) {
+    return 'idle';
+  }
+
+  if (isOnline) {
+    return 'parked';
+  }
+
+  return 'offline';
+}
+
+export function LocationMap({ devices = [], positions = [] }: LocationMapProps) {
   const mapRef = useRef<MapView>(null);
   const hasFitInitialPositions = useRef(false);
   const [mapType, setMapType] = useState<MapType>('standard');
@@ -49,6 +77,7 @@ export function LocationMap({ positions = [] }: LocationMapProps) {
   const [showsTraffic, setShowsTraffic] = useState(false);
   const [is3D, setIs3D] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
+  const devicesById = new Map(devices.map((device) => [device.id, device]));
 
   const fitVehiclePositions = useCallback((animated = true) => {
     if (positions.length === 0) {
@@ -154,29 +183,11 @@ export function LocationMap({ positions = [] }: LocationMapProps) {
           />
         ))}
         {positions.map((position) => (
-          <Marker
+          <VehicleMarker
+            device={devicesById.get(position.deviceId)}
             key={position.deviceId}
-            anchor={{ x: 0.5, y: 0.5 }}
-            coordinate={{
-              latitude: position.latitude,
-              longitude: position.longitude,
-            }}
-            description={
-              typeof position.speed === 'number'
-                ? `${Math.round(position.speed)} km/h`
-                : 'Live websocket position'
-            }
-            title={`Vehicle ${position.deviceId}`}>
-            <View
-              style={[
-                styles.vehicleMarker,
-                {
-                  transform: [{ rotate: `${position.course ?? 0}deg` }],
-                },
-              ]}>
-              <MaterialIcons color="#FFFFFF" name="navigation" size={20} />
-            </View>
-          </Marker>
+            position={position}
+          />
         ))}
       </MapView>
 
@@ -248,6 +259,40 @@ export function LocationMap({ positions = [] }: LocationMapProps) {
         </BlurView>
       )}
     </View>
+  );
+}
+
+function VehicleMarker({
+  device,
+  position,
+}: {
+  device?: VehicleDevice;
+  position: VehiclePosition;
+}) {
+  const status = getVehicleStatus(device, position);
+  const speedKmh =
+    typeof position.speed === 'number' ? `${Math.round(position.speed * 1.852)} km/h` : undefined;
+
+  return (
+    <Marker
+      anchor={{ x: 0.5, y: 0.5 }}
+      coordinate={{
+        latitude: position.latitude,
+        longitude: position.longitude,
+      }}
+      description={speedKmh ?? status}
+      title={device?.name ?? `Vehicle ${position.deviceId}`}>
+      <View
+        style={[
+          styles.vehicleMarker,
+          {
+            backgroundColor: STATUS_COLORS[status],
+            transform: [{ rotate: `${position.course ?? 0}deg` }],
+          },
+        ]}>
+        <MaterialIcons color="#FFFFFF" name="navigation" size={20} />
+      </View>
+    </Marker>
   );
 }
 
