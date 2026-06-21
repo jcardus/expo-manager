@@ -14,6 +14,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -28,8 +29,7 @@ const TABS: { key: AppTab; label: string; icon: keyof typeof MaterialIcons.glyph
 ];
 
 const COLLAPSED_HEIGHT = 86;
-const EXPANDED_HEIGHT = 318;
-const SHEET_RANGE = EXPANDED_HEIGHT - COLLAPSED_HEIGHT;
+const MAX_EXPANDED_HEIGHT = 560;
 
 type AuthStep = 'login' | 'authenticated';
 
@@ -84,6 +84,13 @@ function getVehicleStatus(device: VehicleDevice, position?: VehiclePosition) {
 
 export default function Index() {
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  const bottomInset = Math.max(insets.bottom, 18);
+  const availableSheetHeight = windowHeight - insets.top - bottomInset - 22;
+  const expandedSheetHeight = Math.min(
+    MAX_EXPANDED_HEIGHT,
+    Math.max(COLLAPSED_HEIGHT + 160, availableSheetHeight)
+  );
   const [activeTab, setActiveTab] = useState<AppTab>('vehicles');
   const [authStep, setAuthStep] = useState<AuthStep>('login');
   const [email, setEmail] = useState('');
@@ -98,9 +105,12 @@ export default function Index() {
   const sortedDevices = [...devices].sort((first, second) =>
     (first.name ?? `Vehicle ${first.id}`).localeCompare(second.name ?? `Vehicle ${second.id}`)
   );
+  const sheetRange = expandedSheetHeight - COLLAPSED_HEIGHT;
   const sheetProgress = useRef(new Animated.Value(0)).current;
   const sheetProgressValue = useRef(0);
   const gestureStartValue = useRef(0);
+  const sheetRangeRef = useRef(sheetRange);
+  sheetRangeRef.current = sheetRange;
 
   useEffect(() => {
     const listenerId = sheetProgress.addListener(({ value }) => {
@@ -204,7 +214,9 @@ export default function Index() {
         });
       },
       onPanResponderMove: (_, gestureState) => {
-        sheetProgress.setValue(clamp(gestureStartValue.current - gestureState.dy / SHEET_RANGE));
+        sheetProgress.setValue(
+          clamp(gestureStartValue.current - gestureState.dy / sheetRangeRef.current)
+        );
       },
       onPanResponderRelease: (_, gestureState) => {
         const nextValue =
@@ -224,7 +236,7 @@ export default function Index() {
 
   const sheetHeight = sheetProgress.interpolate({
     inputRange: [0, 1],
-    outputRange: [COLLAPSED_HEIGHT, EXPANDED_HEIGHT],
+    outputRange: [COLLAPSED_HEIGHT, expandedSheetHeight],
   });
 
   const horizontalInset = sheetProgress.interpolate({
@@ -347,20 +359,20 @@ export default function Index() {
         </KeyboardAvoidingView>
       )}
       <Animated.View
-        {...panResponder.panHandlers}
         style={[
           styles.bottomSheet,
           {
             borderRadius: sheetRadius,
-            bottom: Math.max(insets.bottom, 18),
+            bottom: bottomInset,
             height: sheetHeight,
             left: horizontalInset,
             right: horizontalInset,
           },
         ]}>
         <BlurView intensity={46} tint="dark" style={StyleSheet.absoluteFill} />
-        <View style={styles.dragZone} />
-        <View style={styles.grabber} />
+        <View {...panResponder.panHandlers} style={styles.dragZone}>
+          <View style={styles.grabber} />
+        </View>
         {activeTab === 'vehicles' && (
           <View style={styles.sheetContent}>
             <Text style={styles.sheetSectionTitle}>Vehicles</Text>
@@ -520,22 +532,20 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
   },
   grabber: {
-    alignSelf: 'center',
     backgroundColor: 'rgba(205, 212, 235, 0.38)',
     borderRadius: 3,
     height: 5,
-    position: 'absolute',
-    top: 9,
     width: 54,
-    zIndex: 2,
   },
   dragZone: {
+    alignItems: 'center',
     height: 40,
     left: 0,
+    paddingTop: 9,
     position: 'absolute',
     right: 0,
     top: 0,
-    zIndex: 1,
+    zIndex: 3,
   },
   sheetContent: {
     bottom: 75,
