@@ -2,7 +2,18 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { BlurView } from 'expo-blur';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Animated,
+  KeyboardAvoidingView,
+  PanResponder,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LocationMap } from '@/components/location-map';
@@ -18,13 +29,35 @@ const COLLAPSED_HEIGHT = 86;
 const EXPANDED_HEIGHT = 318;
 const SHEET_RANGE = EXPANDED_HEIGHT - COLLAPSED_HEIGHT;
 
+type AuthStep = 'login' | 'authenticated';
+
 function clamp(value: number) {
   return Math.min(Math.max(value, 0), 1);
+}
+
+function normalizeServerUrl(value: string) {
+  const trimmedValue = value.trim().replace(/\/+$/, '');
+
+  if (!trimmedValue) {
+    return '';
+  }
+
+  if (/^https?:\/\//i.test(trimmedValue)) {
+    return trimmedValue;
+  }
+
+  return `https://${trimmedValue}`;
 }
 
 export default function Index() {
   const insets = useSafeAreaInsets();
   const [activeTab, setActiveTab] = useState<AppTab>('vehicles');
+  const [authStep, setAuthStep] = useState<AuthStep>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const configuredServerUrl = normalizeServerUrl(process.env.EXPO_PUBLIC_TRACCAR_SERVER_URL ?? '');
   const sheetProgress = useRef(new Animated.Value(0)).current;
   const sheetProgressValue = useRef(0);
   const gestureStartValue = useRef(0);
@@ -92,10 +125,104 @@ export default function Index() {
     outputRange: [44, 34],
   });
 
+  const login = async () => {
+    if (!configuredServerUrl) {
+      setAuthError('Missing EXPO_PUBLIC_TRACCAR_SERVER_URL.');
+      return;
+    }
+
+    if (!email.trim() || !password) {
+      setAuthError('Enter your email and password.');
+      return;
+    }
+
+    setIsAuthenticating(true);
+    setAuthError('');
+
+    try {
+      const body = new URLSearchParams({
+        email: email.trim(),
+        password,
+      });
+
+      const response = await fetch(`${configuredServerUrl}/api/session`, {
+        body: body.toString(),
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        },
+        method: 'POST',
+      });
+
+      if (!response.ok) {
+        throw new Error('Invalid Traccar credentials or server URL.');
+      }
+
+      await response.json();
+      setAuthStep('authenticated');
+      setPassword('');
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Unable to connect to Traccar.');
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
   return (
     <View style={styles.screen}>
       <StatusBar backgroundColor="transparent" style="light" translucent />
       <LocationMap />
+      {authStep !== 'authenticated' && (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.authOverlay}>
+          <BlurView intensity={58} tint="dark" style={styles.authCard}>
+            <Text style={styles.authTitle}>Log In</Text>
+            <Text style={styles.authSubtitle}>
+              {configuredServerUrl || 'Set EXPO_PUBLIC_TRACCAR_SERVER_URL to continue.'}
+            </Text>
+            <TextInput
+              autoCapitalize="none"
+              autoComplete="email"
+              autoCorrect={false}
+              keyboardType="email-address"
+              onChangeText={setEmail}
+              placeholder="Email"
+              placeholderTextColor="rgba(216, 220, 234, 0.52)"
+              returnKeyType="next"
+              style={styles.authInput}
+              textContentType="username"
+              value={email}
+            />
+            <TextInput
+              onChangeText={setPassword}
+              onSubmitEditing={login}
+              placeholder="Password"
+              placeholderTextColor="rgba(216, 220, 234, 0.52)"
+              returnKeyType="go"
+              secureTextEntry
+              style={styles.authInput}
+              textContentType="password"
+              value={password}
+            />
+            {authError ? <Text style={styles.authError}>{authError}</Text> : null}
+            <Pressable
+              accessibilityRole="button"
+              disabled={isAuthenticating}
+              onPress={login}
+              style={({ pressed }) => [
+                styles.primaryButton,
+                pressed && styles.buttonPressed,
+              ]}>
+              {isAuthenticating ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryButtonText}>Log In</Text>
+              )}
+            </Pressable>
+          </BlurView>
+        </KeyboardAvoidingView>
+      )}
       <Animated.View
         {...panResponder.panHandlers}
         style={[
@@ -138,6 +265,73 @@ export default function Index() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+  },
+  authOverlay: {
+    alignItems: 'center',
+    bottom: 0,
+    justifyContent: 'center',
+    left: 0,
+    padding: 22,
+    position: 'absolute',
+    right: 0,
+    top: 0,
+  },
+  authCard: {
+    backgroundColor: 'rgba(15, 27, 62, 0.7)',
+    borderColor: 'rgba(104, 139, 224, 0.32)',
+    borderRadius: 28,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 14,
+    maxWidth: 420,
+    overflow: 'hidden',
+    padding: 22,
+    shadowColor: '#001437',
+    shadowOffset: { width: 0, height: 16 },
+    shadowOpacity: 0.22,
+    shadowRadius: 24,
+    width: '100%',
+  },
+  authTitle: {
+    color: '#FFFFFF',
+    fontSize: 28,
+    fontWeight: '700',
+    lineHeight: 32,
+  },
+  authSubtitle: {
+    color: '#C8D0E6',
+    fontSize: 14,
+    lineHeight: 19,
+  },
+  authInput: {
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    borderColor: 'rgba(216, 220, 234, 0.2)',
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    color: '#FFFFFF',
+    fontSize: 16,
+    minHeight: 48,
+    paddingHorizontal: 14,
+  },
+  authError: {
+    color: '#FFB4AB',
+    fontSize: 13,
+    lineHeight: 17,
+  },
+  primaryButton: {
+    alignItems: 'center',
+    backgroundColor: '#007AFF',
+    borderRadius: 15,
+    justifyContent: 'center',
+    minHeight: 48,
+    paddingHorizontal: 18,
+  },
+  primaryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  buttonPressed: {
+    opacity: 0.7,
   },
   bottomSheet: {
     backgroundColor: 'rgba(15, 27, 62, 0.48)',
