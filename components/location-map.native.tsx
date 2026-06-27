@@ -3,9 +3,10 @@ import { BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import MapView, { Marker, type MapType } from 'react-native-maps';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 
 import type { LocationMapProps, VehicleDevice, VehiclePosition } from './map-types';
+import { useTranslation, type I18nKey } from '@/lib/i18n';
 
 const EXPO_CENTER = {
   latitude: 38.7637,
@@ -17,29 +18,37 @@ const EXPO_CENTER = {
 const LOCATIONS = [
   {
     id: 'main-hall',
-    title: 'Main Hall',
-    description: 'Check-in and keynote stage',
+    titleKey: 'map.locations.mainHallTitle',
+    descriptionKey: 'map.locations.mainHallDescription',
     coordinate: { latitude: 38.7637, longitude: -9.0956 },
   },
   {
     id: 'networking',
-    title: 'Networking Lounge',
-    description: 'Meetups and partner tables',
+    titleKey: 'map.locations.networkingTitle',
+    descriptionKey: 'map.locations.networkingDescription',
     coordinate: { latitude: 38.7682, longitude: -9.1012 },
   },
   {
     id: 'workshops',
-    title: 'Workshop Rooms',
-    description: 'Hands-on sessions',
+    titleKey: 'map.locations.workshopsTitle',
+    descriptionKey: 'map.locations.workshopsDescription',
     coordinate: { latitude: 38.7594, longitude: -9.0896 },
   },
+] as const satisfies {
+  id: string;
+  titleKey: I18nKey;
+  descriptionKey: I18nKey;
+  coordinate: { latitude: number; longitude: number };
+}[];
+
+const MAP_LAYERS: { labelKey: I18nKey; mapType: MapType }[] = [
+  { labelKey: 'map.layers.standard', mapType: 'standard' },
+  { labelKey: 'map.layers.satellite', mapType: 'satellite' },
+  { labelKey: 'map.layers.hybrid', mapType: 'hybrid' },
 ];
 
-const MAP_LAYERS: { label: string; mapType: MapType }[] = [
-  { label: 'Standard', mapType: 'standard' },
-  { label: 'Satellite', mapType: 'satellite' },
-  { label: 'Hybrid', mapType: 'hybrid' },
-];
+const VEHICLE_FOCUS_VERTICAL_OFFSET = 250;
+const VEHICLE_FOCUS_ZOOM = 18;
 
 const STATUS_COLORS = {
   online: '#16a34a',
@@ -69,15 +78,39 @@ function getVehicleStatus(device: VehicleDevice | undefined, position: VehiclePo
   return 'offline';
 }
 
-export function LocationMap({ devices = [], positions = [] }: LocationMapProps) {
+export function LocationMap({
+  devices = [],
+  positions = [],
+  selectedVehicleFocusKey = 0,
+  selectedVehicleId = null,
+}: LocationMapProps) {
+  const { t } = useTranslation();
   const mapRef = useRef<MapView>(null);
   const hasFitInitialPositions = useRef(false);
+  const positionsRef = useRef(positions);
+  const [mapSize, setMapSize] = useState({ height: 0, width: 0 });
   const [mapType, setMapType] = useState<MapType>('standard');
   const [isLayerPickerOpen, setIsLayerPickerOpen] = useState(false);
   const [showsTraffic, setShowsTraffic] = useState(false);
   const [is3D, setIs3D] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const devicesById = new Map(devices.map((device) => [device.id, device]));
+
+  useEffect(() => {
+    positionsRef.current = positions;
+  }, [positions]);
+
+  const handleMapLayout = (event: LayoutChangeEvent) => {
+    const { height, width } = event.nativeEvent.layout;
+
+    setMapSize((currentSize) => {
+      if (currentSize.height === height && currentSize.width === width) {
+        return currentSize;
+      }
+
+      return { height, width };
+    });
+  };
 
   const fitVehiclePositions = useCallback((animated = true) => {
     if (positions.length === 0) {
@@ -109,6 +142,75 @@ export function LocationMap({ devices = [], positions = [] }: LocationMapProps) 
     hasFitInitialPositions.current = true;
     fitVehiclePositions();
   }, [fitVehiclePositions, positions.length]);
+
+  useEffect(() => {
+    if (!selectedVehicleId || selectedVehicleFocusKey === 0) {
+      return;
+    }
+
+    const selectedPosition = positionsRef.current.find(
+      (position) => position.deviceId === selectedVehicleId
+    );
+
+    if (!selectedPosition) {
+      return;
+    }
+
+    let focusTimeout: ReturnType<typeof setTimeout> | undefined;
+
+    mapRef.current?.animateCamera(
+      {
+        center: {
+          latitude: selectedPosition.latitude,
+          longitude: selectedPosition.longitude,
+        },
+        zoom: VEHICLE_FOCUS_ZOOM,
+      },
+      { duration: 260 }
+    );
+
+    if (mapSize.height === 0 || mapSize.width === 0) {
+      return undefined;
+    }
+
+    focusTimeout = setTimeout(() => {
+      const map = mapRef.current;
+
+      if (!map) {
+        return;
+      }
+
+      map
+        .pointForCoordinate({
+          latitude: selectedPosition.latitude,
+          longitude: selectedPosition.longitude,
+        })
+        .then((point) =>
+          map.coordinateForPoint({
+            x: point.x,
+            y: Math.min(mapSize.height - 1, point.y + VEHICLE_FOCUS_VERTICAL_OFFSET),
+          })
+        )
+        .then((center) => {
+          map.animateCamera(
+            {
+              center,
+              zoom: VEHICLE_FOCUS_ZOOM,
+            },
+            { duration: 240 }
+          );
+        })
+        .catch(() => {
+          // Projection helpers can fail before the native map is ready; the initial center still applies.
+        });
+    }, 280);
+
+    return () => {
+      if (focusTimeout) {
+        clearTimeout(focusTimeout);
+      }
+    };
+  }, [mapSize.height, mapSize.width, selectedVehicleFocusKey, selectedVehicleId]);
 
   const toggle3D = () => {
     const nextIs3D = !is3D;
@@ -167,6 +269,7 @@ export function LocationMap({ devices = [], positions = [] }: LocationMapProps) 
           zoom: 13,
         }}
         mapType={mapType}
+        onLayout={handleMapLayout}
         pitchEnabled
         ref={mapRef}
         showsBuildings
@@ -178,8 +281,8 @@ export function LocationMap({ devices = [], positions = [] }: LocationMapProps) 
           <Marker
             key={location.id}
             coordinate={location.coordinate}
-            description={location.description}
-            title={location.title}
+            description={t(location.descriptionKey)}
+            title={t(location.titleKey)}
           />
         ))}
         {positions.map((position) => (
@@ -187,6 +290,7 @@ export function LocationMap({ devices = [], positions = [] }: LocationMapProps) 
             device={devicesById.get(position.deviceId)}
             key={position.deviceId}
             position={position}
+            t={t}
           />
         ))}
       </MapView>
@@ -233,7 +337,7 @@ export function LocationMap({ devices = [], positions = [] }: LocationMapProps) 
                     styles.layerOptionText,
                     layer.mapType === mapType && styles.layerOptionTextActive,
                   ]}>
-                  {layer.label}
+                  {t(layer.labelKey)}
                 </Text>
                 {layer.mapType === mapType && (
                   <MaterialIcons color="#007AFF" name="check" size={20} />
@@ -252,7 +356,7 @@ export function LocationMap({ devices = [], positions = [] }: LocationMapProps) 
               pressed && styles.controlButtonPressed,
             ]}>
             <Text style={[styles.layerOptionText, showsTraffic && styles.layerOptionTextActive]}>
-              Traffic
+              {t('map.layers.traffic')}
             </Text>
             {showsTraffic && <MaterialIcons color="#007AFF" name="check" size={20} />}
           </Pressable>
@@ -265,13 +369,18 @@ export function LocationMap({ devices = [], positions = [] }: LocationMapProps) 
 function VehicleMarker({
   device,
   position,
+  t,
 }: {
   device?: VehicleDevice;
   position: VehiclePosition;
+  t: (key: I18nKey, params?: Record<string, string | number>) => string;
 }) {
   const status = getVehicleStatus(device, position);
+  const title = device?.name ?? t('vehicles.fallbackName', { id: position.deviceId });
   const speedKmh =
-    typeof position.speed === 'number' ? `${Math.round(position.speed * 1.852)} km/h` : undefined;
+    typeof position.speed === 'number'
+      ? t('vehicles.speed', { speed: Math.round(position.speed * 1.852) })
+      : undefined;
 
   return (
     <Marker
@@ -280,17 +389,24 @@ function VehicleMarker({
         latitude: position.latitude,
         longitude: position.longitude,
       }}
-      description={speedKmh ?? status}
-      title={device?.name ?? `Vehicle ${position.deviceId}`}>
-      <View
-        style={[
-          styles.vehicleMarker,
-          {
-            backgroundColor: STATUS_COLORS[status],
-            transform: [{ rotate: `${position.course ?? 0}deg` }],
-          },
-        ]}>
-        <MaterialIcons color="#FFFFFF" name="navigation" size={20} />
+      description={speedKmh ?? t(`status.${status}`)}
+      title={title}>
+      <View style={styles.vehicleMarkerWrap}>
+        <View style={styles.vehicleMarkerLabel}>
+          <Text numberOfLines={1} style={styles.vehicleMarkerLabelText}>
+            {title}
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.vehicleMarker,
+            {
+              backgroundColor: STATUS_COLORS[status],
+              transform: [{ rotate: `${position.course ?? 0}deg` }],
+            },
+          ]}>
+          <MaterialIcons color="#FFFFFF" name="navigation" size={20} />
+        </View>
       </View>
     </Marker>
   );
@@ -427,6 +543,25 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(60, 60, 67, 0.16)',
     height: StyleSheet.hairlineWidth,
     marginLeft: 14,
+  },
+  vehicleMarkerWrap: {
+    alignItems: 'center',
+  },
+  vehicleMarkerLabel: {
+    backgroundColor: 'rgba(17, 24, 39, 0.86)',
+    borderColor: 'rgba(255, 255, 255, 0.76)',
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginBottom: 5,
+    maxWidth: 132,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  vehicleMarkerLabelText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+    lineHeight: 15,
   },
   vehicleMarker: {
     alignItems: 'center',

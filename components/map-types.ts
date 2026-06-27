@@ -21,4 +21,6 @@ export type VehiclePosition = {
 export type LocationMapProps = {
   devices?: VehicleDevice[];
   positions?: VehiclePosition[];
+  selectedVehicleFocusKey?: number;
+  selectedVehicleId?: number | null;
 };

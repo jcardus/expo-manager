@@ -4,15 +4,17 @@ import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { LocationMapProps } from './map-types';
+import { useTranslation, type I18nKey } from '@/lib/i18n';
 
 const MAP_LAYERS = [
-  { label: 'Standard', layer: 'mapnik' },
-  { label: 'Cycle', layer: 'cyclemap' },
-  { label: 'Transport', layer: 'transportmap' },
-  { label: 'Humanitarian', layer: 'hot' },
-] as const;
+  { labelKey: 'map.layers.standard', layer: 'mapnik' },
+  { labelKey: 'map.layers.cycle', layer: 'cyclemap' },
+  { labelKey: 'map.layers.transport', layer: 'transportmap' },
+  { labelKey: 'map.layers.humanitarian', layer: 'hot' },
+] as const satisfies { labelKey: I18nKey; layer: string }[];
 
 export function LocationMap({ positions = [] }: LocationMapProps) {
+  const { t } = useTranslation();
   const [layerIndex, setLayerIndex] = useState(0);
   const [isLayerPickerOpen, setIsLayerPickerOpen] = useState(false);
   const [showsTraffic, setShowsTraffic] = useState(false);
@@ -45,7 +47,7 @@ export function LocationMap({ positions = [] }: LocationMapProps) {
       <iframe
         src={mapUrl}
         style={styles.iframe}
-        title="Expo map"
+        title={t('map.title')}
         loading="lazy"
         referrerPolicy="no-referrer-when-downgrade"
       />
@@ -85,7 +87,7 @@ export function LocationMap({ positions = [] }: LocationMapProps) {
                     styles.layerOptionText,
                     index === layerIndex && styles.layerOptionTextActive,
                   ]}>
-                  {layer.label}
+                  {t(layer.labelKey)}
                 </Text>
                 {index === layerIndex && <MaterialIcons color="#007AFF" name="check" size={20} />}
               </Pressable>
@@ -102,7 +104,7 @@ export function LocationMap({ positions = [] }: LocationMapProps) {
               pressed && styles.controlButtonPressed,
             ]}>
             <Text style={[styles.layerOptionText, showsTraffic && styles.layerOptionTextActive]}>
-              Traffic
+              {t('map.layers.traffic')}
             </Text>
             {showsTraffic && <MaterialIcons color="#007AFF" name="check" size={20} />}
           </Pressable>

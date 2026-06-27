@@ -1,7 +1,8 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { BlurView } from 'expo-blur';
+import * as SecureStore from 'expo-secure-store';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -20,18 +21,25 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LocationMap } from '@/components/location-map';
 import type { VehicleDevice, VehiclePosition } from '@/components/map-types';
+import { useTranslation } from '@/lib/i18n';
 
 type AppTab = 'vehicles' | 'settings';
+type NativeWebSocketConstructor = new (
+  url: string,
+  protocols?: string | string[] | null,
+  options?: { headers: Record<string, string> } | null
+) => WebSocket;
 
-const TABS: { key: AppTab; label: string; icon: keyof typeof MaterialIcons.glyphMap }[] = [
-  { key: 'vehicles', label: 'Vehicles', icon: 'directions-car' },
-  { key: 'settings', label: 'Settings', icon: 'settings' },
+const TABS: { key: AppTab; labelKey: 'tabs.vehicles' | 'tabs.settings'; icon: keyof typeof MaterialIcons.glyphMap }[] = [
+  { key: 'vehicles', labelKey: 'tabs.vehicles', icon: 'directions-car' },
+  { key: 'settings', labelKey: 'tabs.settings', icon: 'settings' },
 ];
 
 const COLLAPSED_HEIGHT = 86;
 const MAX_EXPANDED_HEIGHT = 560;
+const SESSION_COOKIE_KEY = 'traccar_session_cookie';
 
-type AuthStep = 'login' | 'authenticated';
+type AuthStep = 'checking' | 'login' | 'authenticated';
 
 function clamp(value: number) {
   return Math.min(Math.max(value, 0), 1);
@@ -53,6 +61,76 @@ function normalizeServerUrl(value: string) {
 
 function toSocketUrl(serverUrl: string) {
   return `${serverUrl.replace(/^http/i, 'ws')}/api/socket`;
+}
+
+function cookieHeaderFromSetCookie(setCookie: string | null) {
+  if (!setCookie) {
+    return '';
+  }
+
+  const cookiesByName = new Map<string, string>();
+
+  Array.from(setCookie.matchAll(/(?:^|,\s*)([^=;,\s]+)=([^;,\s]*)/g)).forEach((match) => {
+    cookiesByName.set(match[1], `${match[1]}=${match[2]}`);
+  });
+
+  return Array.from(cookiesByName.values()).join('; ');
+}
+
+function normalizeCookieHeader(cookieHeader: string) {
+  const cookiesByName = new Map<string, string>();
+
+  Array.from(cookieHeader.matchAll(/(?:^|;\s*)([^=;,\s]+)=([^;,\s]*)/g)).forEach((match) => {
+    cookiesByName.set(match[1], `${match[1]}=${match[2]}`);
+  });
+
+  return Array.from(cookiesByName.values()).join('; ');
+}
+
+async function readStoredSessionCookie() {
+  try {
+    const isAvailable = await SecureStore.isAvailableAsync();
+
+    if (!isAvailable) {
+      return null;
+    }
+
+    const storedCookie = await SecureStore.getItemAsync(SESSION_COOKIE_KEY);
+
+    return storedCookie ? normalizeCookieHeader(storedCookie) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSessionCookie(cookieHeader: string) {
+  try {
+    const isAvailable = await SecureStore.isAvailableAsync();
+
+    if (!isAvailable) {
+      return;
+    }
+
+    await SecureStore.setItemAsync(SESSION_COOKIE_KEY, normalizeCookieHeader(cookieHeader), {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED,
+    });
+  } catch {
+    // A failed secure-store write should not block an otherwise valid login.
+  }
+}
+
+async function clearStoredSessionCookie() {
+  try {
+    const isAvailable = await SecureStore.isAvailableAsync();
+
+    if (!isAvailable) {
+      return;
+    }
+
+    await SecureStore.deleteItemAsync(SESSION_COOKIE_KEY);
+  } catch {
+    // Nothing useful to surface; the next failed restore will fall back to login.
+  }
 }
 
 const STATUS_COLORS = {
@@ -83,6 +161,7 @@ function getVehicleStatus(device: VehicleDevice, position?: VehiclePosition) {
 }
 
 export default function Index() {
+  const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const bottomInset = Math.max(insets.bottom, 18);
@@ -92,13 +171,16 @@ export default function Index() {
     Math.max(COLLAPSED_HEIGHT + 160, availableSheetHeight)
   );
   const [activeTab, setActiveTab] = useState<AppTab>('vehicles');
-  const [authStep, setAuthStep] = useState<AuthStep>('login');
+  const [authStep, setAuthStep] = useState<AuthStep>('checking');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [devices, setDevices] = useState<VehicleDevice[]>([]);
   const [positions, setPositions] = useState<VehiclePosition[]>([]);
+  const [restoredSessionCookie, setRestoredSessionCookie] = useState('');
+  const [selectedVehicleId, setSelectedVehicleId] = useState<number | null>(null);
+  const [selectedVehicleFocusKey, setSelectedVehicleFocusKey] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
   const configuredServerUrl = normalizeServerUrl(process.env.EXPO_PUBLIC_TRACCAR_SERVER_URL ?? '');
   const positionsByDevice = new Map(positions.map((position) => [position.deviceId, position]));
@@ -111,6 +193,37 @@ export default function Index() {
   const gestureStartValue = useRef(0);
   const sheetRangeRef = useRef(sheetRange);
   sheetRangeRef.current = sheetRange;
+
+  const focusVehicle = (deviceId: number) => {
+    setSelectedVehicleId(deviceId);
+    setSelectedVehicleFocusKey((value) => value + 1);
+  };
+
+  const loadFleetData = useCallback(
+    async (cookieHeader?: string) => {
+      const requestOptions = cookieHeader
+        ? {
+            headers: {
+              Cookie: cookieHeader,
+            },
+          }
+        : { credentials: 'include' as const };
+
+      const [devicesResponse, positionsResponse] = await Promise.all([
+        fetch(`${configuredServerUrl}/api/devices`, requestOptions),
+        fetch(`${configuredServerUrl}/api/positions`, requestOptions),
+      ]);
+
+      if (devicesResponse.ok) {
+        setDevices(await devicesResponse.json());
+      }
+
+      if (positionsResponse.ok) {
+        setPositions(await positionsResponse.json());
+      }
+    },
+    [configuredServerUrl]
+  );
 
   useEffect(() => {
     const listenerId = sheetProgress.addListener(({ value }) => {
@@ -127,7 +240,18 @@ export default function Index() {
       return;
     }
 
-    const socket = new WebSocket(toSocketUrl(configuredServerUrl));
+    const NativeWebSocket = WebSocket as unknown as NativeWebSocketConstructor;
+    const socket = new NativeWebSocket(
+      toSocketUrl(configuredServerUrl),
+      null,
+      restoredSessionCookie
+        ? {
+            headers: {
+              Cookie: restoredSessionCookie,
+            },
+          }
+        : undefined
+    );
     socketRef.current = socket;
 
     socket.onmessage = (event) => {
@@ -182,7 +306,7 @@ export default function Index() {
     };
 
     socket.onerror = () => {
-      setAuthError('Connected, but the Traccar websocket failed.');
+      setAuthError(t('auth.websocketFailed'));
     };
 
     return () => {
@@ -192,7 +316,73 @@ export default function Index() {
         socketRef.current = null;
       }
     };
-  }, [authStep, configuredServerUrl]);
+  }, [authStep, configuredServerUrl, restoredSessionCookie, t]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const restoreSession = async () => {
+      if (!configuredServerUrl) {
+        setAuthStep('login');
+        return;
+      }
+
+      const storedCookie = await readStoredSessionCookie();
+
+      if (!isMounted) {
+        return;
+      }
+
+      if (!storedCookie) {
+        setAuthStep('login');
+        return;
+      }
+
+      try {
+        const response = await fetch(`${configuredServerUrl}/api/session`, {
+          headers: {
+            Cookie: storedCookie,
+          },
+        });
+
+        if (!response.ok) {
+          throw new Error('Stored Traccar session expired.');
+        }
+
+        const nextCookie = cookieHeaderFromSetCookie(response.headers.get('set-cookie'));
+        const activeCookie = nextCookie || storedCookie;
+
+        if (nextCookie) {
+          await saveSessionCookie(nextCookie);
+        }
+
+        if (!isMounted) {
+          return;
+        }
+
+        setRestoredSessionCookie(activeCookie);
+        await loadFleetData(activeCookie);
+
+        if (isMounted) {
+          setAuthError('');
+          setAuthStep('authenticated');
+        }
+      } catch {
+        await clearStoredSessionCookie();
+
+        if (isMounted) {
+          setRestoredSessionCookie('');
+          setAuthStep('login');
+        }
+      }
+    };
+
+    restoreSession();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [configuredServerUrl, loadFleetData]);
 
   const animateSheet = (toValue: number) => {
     Animated.spring(sheetProgress, {
@@ -251,12 +441,12 @@ export default function Index() {
 
   const login = async () => {
     if (!configuredServerUrl) {
-      setAuthError('Missing EXPO_PUBLIC_TRACCAR_SERVER_URL.');
+      setAuthError(t('auth.missingServer'));
       return;
     }
 
     if (!email.trim() || !password) {
-      setAuthError('Enter your email and password.');
+      setAuthError(t('auth.enterCredentials'));
       return;
     }
 
@@ -279,28 +469,25 @@ export default function Index() {
       });
 
       if (!response.ok) {
-        throw new Error('Invalid Traccar credentials or server URL.');
+        throw new Error(t('auth.invalidCredentials'));
+      }
+
+      const nextCookie = cookieHeaderFromSetCookie(response.headers.get('set-cookie'));
+
+      if (!nextCookie) {
+        throw new Error(t('auth.missingSessionCookie'));
       }
 
       await response.json();
+      await saveSessionCookie(nextCookie);
 
-      const [devicesResponse, positionsResponse] = await Promise.all([
-        fetch(`${configuredServerUrl}/api/devices`, { credentials: 'include' }),
-        fetch(`${configuredServerUrl}/api/positions`, { credentials: 'include' }),
-      ]);
-
-      if (devicesResponse.ok) {
-        setDevices(await devicesResponse.json());
-      }
-
-      if (positionsResponse.ok) {
-        setPositions(await positionsResponse.json());
-      }
+      setRestoredSessionCookie('');
+      await loadFleetData();
 
       setAuthStep('authenticated');
       setPassword('');
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'Unable to connect to Traccar.');
+      setAuthError(error instanceof Error ? error.message : t('auth.unableToConnect'));
     } finally {
       setIsAuthenticating(false);
     }
@@ -309,52 +496,66 @@ export default function Index() {
   return (
     <View style={styles.screen}>
       <StatusBar backgroundColor="transparent" style="light" translucent />
-      <LocationMap devices={devices} positions={positions} />
+      <LocationMap
+        devices={devices}
+        positions={positions}
+        selectedVehicleFocusKey={selectedVehicleFocusKey}
+        selectedVehicleId={selectedVehicleId}
+      />
       {authStep !== 'authenticated' && (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.authOverlay}>
           <BlurView intensity={58} tint="dark" style={styles.authCard}>
-            <Text style={styles.authTitle}>Log In</Text>
-            <TextInput
-              autoCapitalize="none"
-              autoComplete="email"
-              autoCorrect={false}
-              keyboardType="email-address"
-              onChangeText={setEmail}
-              placeholder="Email"
-              placeholderTextColor="rgba(216, 220, 234, 0.52)"
-              returnKeyType="next"
-              style={styles.authInput}
-              textContentType="username"
-              value={email}
-            />
-            <TextInput
-              onChangeText={setPassword}
-              onSubmitEditing={login}
-              placeholder="Password"
-              placeholderTextColor="rgba(216, 220, 234, 0.52)"
-              returnKeyType="go"
-              secureTextEntry
-              style={styles.authInput}
-              textContentType="password"
-              value={password}
-            />
-            {authError ? <Text style={styles.authError}>{authError}</Text> : null}
-            <Pressable
-              accessibilityRole="button"
-              disabled={isAuthenticating}
-              onPress={login}
-              style={({ pressed }) => [
-                styles.primaryButton,
-                pressed && styles.buttonPressed,
-              ]}>
-              {isAuthenticating ? (
+            {authStep === 'checking' ? (
+              <View style={styles.authChecking}>
                 <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.primaryButtonText}>Log In</Text>
-              )}
-            </Pressable>
+                <Text style={styles.authSubtitle}>{t('auth.restoreSession')}</Text>
+              </View>
+            ) : (
+              <>
+                <Text style={styles.authTitle}>{t('auth.login')}</Text>
+                <TextInput
+                  autoCapitalize="none"
+                  autoComplete="email"
+                  autoCorrect={false}
+                  keyboardType="email-address"
+                  onChangeText={setEmail}
+                  placeholder={t('auth.email')}
+                  placeholderTextColor="rgba(216, 220, 234, 0.52)"
+                  returnKeyType="next"
+                  style={styles.authInput}
+                  textContentType="username"
+                  value={email}
+                />
+                <TextInput
+                  onChangeText={setPassword}
+                  onSubmitEditing={login}
+                  placeholder={t('auth.password')}
+                  placeholderTextColor="rgba(216, 220, 234, 0.52)"
+                  returnKeyType="go"
+                  secureTextEntry
+                  style={styles.authInput}
+                  textContentType="password"
+                  value={password}
+                />
+                {authError ? <Text style={styles.authError}>{authError}</Text> : null}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isAuthenticating}
+                  onPress={login}
+                  style={({ pressed }) => [
+                    styles.primaryButton,
+                    pressed && styles.buttonPressed,
+                  ]}>
+                  {isAuthenticating ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.primaryButtonText}>{t('auth.login')}</Text>
+                  )}
+                </Pressable>
+              </>
+            )}
           </BlurView>
         </KeyboardAvoidingView>
       )}
@@ -375,7 +576,7 @@ export default function Index() {
         </View>
         {activeTab === 'vehicles' && (
           <View style={styles.sheetContent}>
-            <Text style={styles.sheetSectionTitle}>Vehicles</Text>
+            <Text style={styles.sheetSectionTitle}>{t('vehicles.title')}</Text>
             <ScrollView
               contentContainerStyle={styles.deviceListContent}
               showsVerticalScrollIndicator={false}>
@@ -385,11 +586,19 @@ export default function Index() {
                   const status = getVehicleStatus(device, position);
                   const speedKmh =
                     typeof position?.speed === 'number'
-                      ? `${Math.round(position.speed * 1.852)} km/h`
-                      : 'No position';
+                      ? t('vehicles.speed', { speed: Math.round(position.speed * 1.852) })
+                      : t('vehicles.noPosition');
 
                   return (
-                    <View key={device.id} style={styles.deviceRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      key={device.id}
+                      onPress={() => focusVehicle(device.id)}
+                      style={({ pressed }) => [
+                        styles.deviceRow,
+                        selectedVehicleId === device.id && styles.deviceRowSelected,
+                        pressed && styles.deviceRowPressed,
+                      ]}>
                       <View
                         style={[
                           styles.deviceStatusDot,
@@ -398,29 +607,29 @@ export default function Index() {
                       />
                       <View style={styles.deviceTextWrap}>
                         <Text numberOfLines={1} style={styles.deviceName}>
-                          {device.name ?? `Vehicle ${device.id}`}
+                          {device.name ?? t('vehicles.fallbackName', { id: device.id })}
                         </Text>
                         <Text style={styles.deviceMeta}>
-                          {status} · {speedKmh}
+                          {t(`status.${status}`)} · {speedKmh}
                         </Text>
                       </View>
                       <MaterialIcons color="#D8DCEA" name="chevron-right" size={22} />
-                    </View>
+                    </Pressable>
                   );
                 })
               ) : (
-                <Text style={styles.emptyText}>No vehicles loaded yet.</Text>
+                <Text style={styles.emptyText}>{t('vehicles.empty')}</Text>
               )}
             </ScrollView>
           </View>
         )}
         {activeTab === 'settings' && (
           <View style={styles.sheetContent}>
-            <Text style={styles.sheetSectionTitle}>Settings</Text>
+            <Text style={styles.sheetSectionTitle}>{t('settings.title')}</Text>
             <View style={styles.settingRow}>
-              <Text style={styles.settingLabel}>Traccar server</Text>
+              <Text style={styles.settingLabel}>{t('settings.server')}</Text>
               <Text numberOfLines={1} style={styles.settingValue}>
-                {configuredServerUrl || 'Not configured'}
+                {configuredServerUrl || t('common.notConfigured')}
               </Text>
             </View>
           </View>
@@ -439,7 +648,7 @@ export default function Index() {
                 size={27}
               />
               <Text style={[styles.tabLabel, activeTab === tab.key && styles.tabLabelActive]}>
-                {tab.label}
+                {t(tab.labelKey)}
               </Text>
             </Pressable>
           ))}
@@ -488,6 +697,11 @@ const styles = StyleSheet.create({
     color: '#C8D0E6',
     fontSize: 14,
     lineHeight: 19,
+  },
+  authChecking: {
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 8,
   },
   authInput: {
     backgroundColor: 'rgba(255, 255, 255, 0.12)',
@@ -577,6 +791,13 @@ const styles = StyleSheet.create({
     gap: 11,
     minHeight: 58,
     paddingHorizontal: 13,
+  },
+  deviceRowPressed: {
+    opacity: 0.72,
+  },
+  deviceRowSelected: {
+    backgroundColor: 'rgba(32, 175, 255, 0.18)',
+    borderColor: 'rgba(32, 175, 255, 0.42)',
   },
   deviceStatusDot: {
     borderColor: 'rgba(255, 255, 255, 0.7)',
